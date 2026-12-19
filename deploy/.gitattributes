@@ -1,0 +1,2 @@
+# Server files must keep Linux line endings (CRLF breaks sh scripts and nginx)
+* text=auto eol=lf

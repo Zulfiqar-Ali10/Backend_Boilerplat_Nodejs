@@ -1,0 +1,37 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment files (env.example is committed)
+.env
+.env.*
+
+# Logs
+logs/
+*.log
+
+# Secrets & certificates - never commit these
+firebase-service-account.json
+google-cloud-credentials.json
+*.pem
+*.key
+*.crt
+*.p8
+ssl/
+
+# Generated
+/src/generated/prisma
+docs/database/
+
+# Local scratch
+scripts/
+public/
+test.js
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

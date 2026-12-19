@@ -1,0 +1,383 @@
+// Prisma schema (boilerplate core)
+// Docs: https://pris.ly/d/prisma-schema
+//
+// Contains only the generic modules every project needs:
+//   auth (users, sessions, OTP, SSO, password history), profile,
+//   device tokens, notifications, audit log, account deletion.
+// Add project models below the "PROJECT MODULES" marker.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/.prisma/client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ===================================
+// CORE ENUMS
+// ===================================
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  BANNED
+  PENDING_VERIFICATION
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  USER
+}
+
+enum SessionStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+}
+
+enum OtpType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum AuthProvider {
+  EMAIL
+  GOOGLE
+  APPLE
+  FIREBASE
+}
+
+enum DevicePlatform {
+  IOS
+  ANDROID
+  WEB
+}
+
+enum NotificationType {
+  EMAIL
+  PUSH
+  IN_APP
+}
+
+enum AuditAction {
+  CREATE
+  READ
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  EXPORT
+  IMPORT
+}
+
+// ===================================
+// AUTH MODULE
+// ===================================
+
+// Main User table (auth only; personal details live in UserProfile)
+model User {
+  id String @id @default(cuid())
+
+  // Authentication
+  email             String    @unique
+  passwordHash      String? // Nullable for SSO-only users
+  passwordChangedAt DateTime?
+
+  // Verification & status
+  isVerified      Boolean    @default(false) // Email verified via OTP
+  emailVerifiedAt DateTime?
+  isActive        Boolean    @default(true)
+  requiresSetup   Boolean    @default(true) // True until onboarding/profile setup is completed
+  status          UserStatus @default(PENDING_VERIFICATION)
+  role            UserRole   @default(USER)
+
+  // Activity tracking
+  lastLoginAt  DateTime?
+  lastActiveAt DateTime? // Updated by socket presence
+  loginCount   Int       @default(0)
+
+  // Soft delete
+  isDeleted Boolean   @default(false)
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Auth relations
+  profile          UserProfile?
+  socialAuths      SocialAuth[]
+  otpVerifications OtpVerification[]
+  passwordHistory  PasswordHistory[]
+  deviceTokens     DeviceToken[]
+  sessions         Session[]
+
+  // Platform relations
+  auditLogs              AuditLog[]              @relation("UserAuditLogs")
+  notifications          Notification[]          @relation("UserNotifications")
+  notificationPreference NotificationPreference?
+
+  @@index([status])
+  @@index([isActive])
+  @@index([isDeleted])
+  @@index([createdAt])
+  @@map("users")
+}
+
+// SSO Authentication (Google, Apple via Firebase)
+model SocialAuth {
+  id         String       @id @default(cuid())
+  userId     String
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider   AuthProvider
+  providerId String // Firebase uid
+  email      String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([provider, providerId])
+  @@index([userId])
+  @@map("social_auths")
+}
+
+// Previous password hashes (a password cannot be reused)
+model PasswordHistory {
+  id           String @id @default(cuid())
+  userId       String
+  user         User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  passwordHash String
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("password_history")
+}
+
+// Device Tokens for Push Notifications (FCM)
+model DeviceToken {
+  id       String         @id @default(cuid())
+  userId   String
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token    String         @unique // FCM device token
+  platform DevicePlatform
+
+  isActive  Boolean  @default(true)
+  lastUsed  DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+// User Sessions (access + refresh token pair per login/device)
+model Session {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  token        String @unique // JWT access token
+  refreshToken String @unique // JWT refresh token
+
+  deviceInfo String?
+  ipAddress  String?
+  userAgent  String?
+  platform   String?
+  location   String?
+
+  status     SessionStatus @default(ACTIVE)
+  isActive   Boolean       @default(true)
+  lastUsedAt DateTime      @default(now())
+  expiresAt  DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// OTP Verification (6-digit email verification & password reset codes)
+model OtpVerification {
+  id      String  @id @default(cuid())
+  userId  String
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  otpHash String // bcrypt hash of OTP (never store plain OTP)
+  type    OtpType
+
+  expiresAt    DateTime
+  attemptCount Int      @default(0)
+  maxAttempts  Int      @default(5)
+
+  otpCooldown    DateTime? // Cooldown before "Resend code" (1 min)
+  otpLockedUntil DateTime? // Lockout after too many failed attempts (15 min)
+
+  isVerified Boolean   @default(false)
+  verifiedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, type])
+  @@index([expiresAt])
+  @@map("otp_verifications")
+}
+
+// ===================================
+// PROFILE MODULE
+// ===================================
+
+// Profile (separate from auth). Created at sign-up with fullName.
+// Extend with project-specific fields.
+model UserProfile {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  fullName  String  @db.VarChar(100)
+  firstName String? @db.VarChar(50)
+  lastName  String? @db.VarChar(50)
+  phone     String? @db.VarChar(20) // E.164, e.g. +14155550123
+  bio       String? @db.VarChar(500)
+
+  avatarUrl String?
+  avatarKey String? // S3 object key (for deletion)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("user_profiles")
+}
+
+// ===================================
+// NOTIFICATIONS
+// ===================================
+
+model Notification {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+
+  title    String
+  message  String           @db.Text
+  type     NotificationType
+  category String? // NotificationCategory (packages/libs/database/enums)
+  priority String?          @default("normal")
+
+  isRead      Boolean   @default(false)
+  readAt      DateTime?
+  isDelivered Boolean   @default(false)
+  deliveredAt DateTime?
+
+  actionUrl   String?
+  actionLabel String?
+  actionData  Json? // Deep-link data for the app
+
+  metadata Json?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  isDeleted Boolean   @default(false)
+  deletedAt DateTime?
+  deletedBy String?
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@index([isDeleted])
+  @@map("notifications")
+}
+
+// One row per user, created on first save (defaults = everything on).
+// Add one Boolean per notification category the user can turn off.
+model NotificationPreference {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Categories
+  accountUpdates Boolean @default(true)
+  promotions     Boolean @default(true)
+
+  // Channels
+  pushNotifications  Boolean @default(true)
+  inAppNotifications Boolean @default(true)
+  emailNotifications Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("notification_preferences")
+}
+
+// ===================================
+// PLATFORM
+// ===================================
+
+model AuditLog {
+  id String @id @default(uuid())
+
+  userId    String?
+  user      User?   @relation("UserAuditLogs", fields: [userId], references: [id])
+  actorType String?
+  actorId   String?
+
+  action      AuditAction
+  resource    String
+  resourceId  String?
+  description String?
+
+  oldValues Json?
+  newValues Json?
+  metadata  Json?
+
+  ipAddress String?
+  userAgent String?
+  requestId String?
+  sessionId String?
+
+  success      Boolean @default(true)
+  errorMessage String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([resource, resourceId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// Account deletion record (App Store / Play Store require in-app account deletion)
+model AccountDeletion {
+  id String @id @default(uuid())
+
+  userId   String
+  email    String
+  fullName String?
+  userRole String?
+
+  reasons  String[]
+  feedback String?  @db.Text
+
+  deletedBy String // "user" or admin ID
+  userAgent String?
+  ipAddress String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([email])
+  @@index([createdAt])
+  @@map("account_deletions")
+}
+
+// ===================================
+// PROJECT MODULES
+// ===================================
+// Add project-specific models here (see docs/AI-DEVELOPMENT-GUIDE.md → Step 1).
